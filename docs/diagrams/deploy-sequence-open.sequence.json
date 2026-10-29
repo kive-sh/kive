@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Open",
+    "output": "docs/diagrams/deploy-sequence-open.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 600, "label": "Open" }
+  ],
+  "messages": [
+    { "id": "begin-tx", "from": "deploy", "to": "store", "y": 196, "label": "Begin tx, CheckReleaseStamp", "variant": "emphasis" },
+    { "id": "kv-init", "from": "deploy", "to": "store", "y": 240, "label": "kv.Initialize", "variant": "default" },
+    { "id": "bucket-read", "from": "store", "to": "deploy", "y": 284, "label": "bucket id, workers, generation", "variant": "return" },
+    { "id": "hook-api", "from": "deploy", "to": "hooks", "y": 332, "label": "StartRuntimeAPI", "variant": "emphasis" },
+    { "id": "prereq", "from": "deploy", "to": "workers", "y": 380, "label": "CheckLocalDeploy, then SSH prerequisites", "variant": "security" },
+    { "id": "prereq-ok", "from": "workers", "to": "deploy", "y": 424, "label": "prerequisites ok", "variant": "return" },
+    { "id": "list-jobs", "from": "deploy", "to": "store", "y": 472, "label": "GetDeployableJobsInOrder", "variant": "default" },
+    { "id": "jobs-back", "from": "store", "to": "deploy", "y": 516, "label": "jobs in deployment_order", "variant": "return" },
+    { "id": "bump", "from": "deploy", "to": "store", "y": 560, "label": "bumpGenerationForDeploy", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 576, "type": "backend" },
+    { "participant": "store", "from": 188, "to": 300, "type": "database" },
+    { "participant": "store", "from": 464, "to": 576, "type": "database" },
+    { "participant": "hooks", "from": 324, "to": 356, "type": "backend" },
+    { "participant": "workers", "from": 372, "to": 440, "type": "external" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "After build",
+      "items": [
+        "build.Execute already finished before deploy.Execute",
+        "LogRunBegin starts the deploy runtime for this transaction",
+        "Staging continues in the stage diagram"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Prerequisites",
+      "items": [
+        "CheckLocalDeploy runs on the operator machine",
+        "SSH checks use sudo when the bucket config says so",
+        "A prerequisite failure returns before any generation bump"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Job order",
+      "items": [
+        "GetDeployableJobsInOrder reads deployment_order",
+        "--jobs keeps that order and drops other names",
+        "Every later loop uses this same list"
+      ]
+    }
+  ]
+}

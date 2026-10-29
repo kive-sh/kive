@@ -1,0 +1,2945 @@
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+
+openapi: 3.0.3
+info:
+  title: kive server API
+  description: |
+    HTTP JSON API exposed by `kive server`. Long-running operations
+    (`build`, `deploy`, `health_check`, `gc`, `run_command`, `hooks`, worker probes,
+    job start/stop/restart/status, snapshot) return `202` with a `run_id`. Poll
+    `/api/buckets/{bucketId}/runs/{runId}` and long-poll
+    `/api/buckets/{bucketId}/runs/{runId}/logs`.
+
+    Async starts are exclusive per bucket (`409` if that bucket already has an
+    active run). Unrelated buckets run concurrently in isolated child workers
+    up to `max_concurrent_ops` from `kive.server.conf` (default 2; `0` =
+    unlimited; further starts return `503`).
+    Each worker has fixed bucket globals, KV/key, and hook state; its stdout and
+    stderr are captured in that run's Activity. The worker inherits the
+    per-bucket `data/kive.lock` flock shared with the CLI and holds it through
+    cleanup and forced termination. Run snapshots, audit entries, and Activity
+    output are retained under each bucket's `logs/runs/<runId>/` directory and
+    remain available after a serve restart. A run interrupted by restart is
+    recovered as failed.
+
+    Errors use `{"error":"..."}`. JSON request bodies are limited to 64 KiB
+    and must contain one object; malformed input, unknown fields, and trailing
+    data are rejected before an operation starts.
+
+    Source ownership is strict: `kive.conf`, `workspace/`, and `templates/`
+    are read-only over this API. Remote source mutation is limited to
+    `POST /api/buckets/{bucketId}/push` and
+    `POST /api/buckets/{bucketId}/source/rollback`. Bucket metadata, SSH keys,
+    worker trust, and runtime actions remain server-owned API capabilities.
+
+    Bearer failures are limited to 20 per direct peer IP per minute; exhausted
+    budgets return `429`.
+  version: 1.0.0
+servers:
+  - url: /
+    description: This kive server instance
+security:
+  - bearerAuth: []
+  - browserSession: []
+tags:
+  - name: Auth
+  - name: Buckets
+  - name: Settings
+  - name: Secrets
+  - name: Workers
+  - name: Workspace
+  - name: Ship
+  - name: Runs
+  - name: Catalog
+  - name: Jobs
+  - name: Observe
+
+paths:
+  /api/auth/session:
+    post:
+      tags: [Auth]
+      summary: Exchange bearer token for a browser session
+      description: |
+        Validates the bearer token and sets a signed, 12-hour, HttpOnly
+        `kive_server_session` cookie. The cookie contains no bearer secret.
+        Browser clients should discard the bearer token after this response.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Browser session cookie set
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Auth]
+      summary: End the browser session
+      description: |
+        Clears the browser session cookie.
+        Cookie-authenticated requests must send the per-session `X-Kive-CSRF`
+        token.
+      security:
+        - browserSession: []
+      parameters:
+        - $ref: '#/components/parameters/csrf'
+      responses:
+        '200':
+          description: Browser cookies cleared
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+
+  /api/version:
+    get:
+      tags: [Auth]
+      summary: Kive binary version
+      description: Returns the release label and git hash embedded in the running server binary.
+      security:
+        - browserSession: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Build identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionInfo'
+        '401':
+          $ref: '#/components/responses/Error'
+
+  /api/auth/csrf:
+    get:
+      tags: [Auth]
+      summary: Get the per-session CSRF token
+      description: |
+        Returns the CSRF token bound to the current `kive_server_session`
+        cookie. Browser clients call this after a page reload to obtain the
+        token to send in the `X-Kive-CSRF` header on state-changing requests.
+        Bearer-authenticated callers receive an empty token (CSRF not required).
+      security:
+        - browserSession: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The current session CSRF token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  csrf_token:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets:
+    get:
+      tags: [Buckets]
+      summary: List buckets
+      parameters:
+        - $ref: '#/components/parameters/projectQuery'
+      responses:
+        '200':
+          description: Bucket list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BucketInfo'
+    post:
+      tags: [Buckets]
+      summary: Create bucket
+      description: |
+        Creates the bucket directory with a server-minted 6-character id and runs `kive init`.
+        Rejects a `promotion` field (promotion.conf is push-only).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BucketMeta'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketInfo'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    post:
+      tags: [Buckets]
+      summary: Create bucket with preferred id
+      description: |
+        Creates the bucket directory using the path id (must be 6-char `[0-9a-z]`) and runs `kive init`.
+        Rejects a `promotion` field (promotion.conf is push-only).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BucketMeta'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketInfo'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+    get:
+      tags: [Buckets]
+      summary: Get bucket
+      responses:
+        '200':
+          description: Bucket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketInfo'
+        '404':
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Buckets]
+      summary: Update bucket metadata
+      description: |
+        Updates project and/or name. Rejects a `promotion` field
+        (promotion.conf is push-only).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BucketMeta'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketInfo'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Buckets]
+      summary: Delete bucket
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/settings/kive:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Settings]
+      summary: Get kive.conf as JSON
+      responses:
+        '200':
+          description: Settings object
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KiveSettings'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/buckets/{bucketId}/settings/bucket:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Settings]
+      summary: Get workspace/bucket.conf as JSON
+      responses:
+        '200':
+          description: TOML decoded as object
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/buckets/{bucketId}/settings/job_resources:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Settings]
+      summary: List job resource conf selectors
+      responses:
+        '200':
+          description: Filenames / selectors
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+
+  /api/buckets/{bucketId}/settings/job_resources/{selector}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: selector
+        in: path
+        required: true
+        schema:
+          type: string
+        description: "`default` or a named selector"
+    get:
+      tags: [Settings]
+      summary: Get job resources map
+      responses:
+        '200':
+          description: "job → resources object"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/buckets/{bucketId}/secrets/ssh_key:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Secrets]
+      summary: SSH key metadata (never key material)
+      responses:
+        '200':
+          description: Metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSHKeyMeta'
+    put:
+      tags: [Secrets]
+      summary: Upload SSH private key
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          text/plain:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Metadata after save
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSHKeyMeta'
+        '400':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Secrets]
+      summary: Remove SSH private key file
+      responses:
+        '204':
+          description: Deleted
+
+  /api/buckets/{bucketId}/webhook:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Settings]
+      summary: Run webhook override metadata (read-only)
+      description: >
+        Returns the bucket-level webhook.conf override installed by kive push
+        (one or more webhook { url("…"); … } blocks). Never returns the
+        server-wide webhook URLs — only whether a server default is configured.
+        Edit webhook.conf in the local Git bucket and push to change the override;
+        the Settings UI is read-only.
+      responses:
+        '200':
+          description: Webhook metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookMeta'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/clickhouse:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Observe]
+      summary: ClickHouse observe status
+      description: |
+        Reports whether a ClickHouse DSN is configured for this bucket's Logs UI
+        (from pushed `observe.conf`, else server `--clickhouse-dsn`) and
+        optionally pings the store with `SELECT 1`.
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObserveClickHouseStatus'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/buckets/{bucketId}/observe/clickhouse/query:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    post:
+      tags: [Observe]
+      summary: Run a read-only ClickHouse query
+      description: |
+        Proxies a read-only SQL query using the bucket's ClickHouse DSN
+        (`observe.conf` from the local Git bucket via push, else server default).
+        When `sql` is omitted, builds a default `kive.logs` query with
+        optional `job` / `allocation` filters on `Job` and `Allocation`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ObserveClickHouseQueryRequest'
+      responses:
+        '200':
+          description: Query result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObserveClickHouseQueryResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/alerts:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Observe]
+      summary: Active Prometheus alerts
+      description: |
+        Proxies Prometheus `GET /api/v1/alerts` and returns firing and pending alerts.
+        Base URL from `observe.conf` `prometheus.url` when set; otherwise the allocated
+        Prometheus job. Empty `prometheus.url` disables live alerts (no allocation fallback).
+      responses:
+        '200':
+          description: Active alerts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObserveAlertsResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/alerts/history:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: since
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+        description: RFC3339 lower bound for ObservedAt
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+        description: Maximum rows to return
+    get:
+      tags: [Observe]
+      summary: Alert transition history
+      description: |
+        Returns Prometheus alert state transitions recorded by the server sampler
+        into ClickHouse (`kive.alert_history`). Live firing/pending alerts remain
+        on `GET /observe/alerts`.
+      responses:
+        '200':
+          description: Alert history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObserveAlertHistoryResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/alerts/analytics:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: window
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [24h, 7d, 30d]
+          default: 24h
+        description: Aggregation window. 24h uses hourly buckets; 7d uses 8-hour buckets; 30d uses daily buckets.
+    get:
+      tags: [Observe]
+      summary: Alert transition analytics
+      description: |
+        Aggregates Prometheus alert transitions recorded in ClickHouse
+        (`kive.alert_history`). Returns volume, a continuous time series,
+        median time from each firing row to the next resolved row for the
+        same fingerprint, and up to 100 noisiest alert names (firing count
+        descending, then name).
+      responses:
+        '200':
+          description: Alert analytics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObserveAlertAnalyticsResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/prometheus/query:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: query
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 8192
+        description: Instant PromQL expression
+    get:
+      tags: [Observe]
+      summary: Proxy Prometheus instant query
+      description: |
+        Proxies Prometheus `GET /api/v1/query` for in-app Observe dashboards.
+        Base URL from `observe.conf` `prometheus.url` when set; otherwise the allocated
+        Prometheus job. Empty `prometheus.url` disables queries (no allocation fallback).
+        Does not forward browser Cookie or Authorization headers upstream.
+      responses:
+        '200':
+          description: Query result (or configured=false with empty result)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObservePrometheusQueryResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/prometheus/metrics:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: job
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Job name; lists metric names with this kive_job label
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Optional case-insensitive substring filter on the metric name
+    get:
+      tags: [Observe]
+      summary: List Prometheus metric names for a job
+      description: |
+        Lists live Prometheus metric names for one job via
+        `GET /api/v1/label/__name__/values?match[]={kive_job="<job>"}`.
+        Same URL resolution and header policy as `/observe/prometheus/query`.
+        Names are sorted. When the list exceeds 32KB, trailing names are dropped
+        and `truncated` is true; pass `q` to narrow the list.
+      responses:
+        '200':
+          description: Metric names (or configured=false with an empty list)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObservePrometheusMetricsResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/prometheus/query_range:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: query
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 8192
+      - name: start
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Unix timestamp (seconds, may be fractional)
+      - name: end
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: step
+        in: query
+        required: true
+        schema:
+          type: string
+        description: Step width in seconds (must be positive)
+    get:
+      tags: [Observe]
+      summary: Proxy Prometheus range query
+      description: |
+        Proxies Prometheus `GET /api/v1/query_range` for in-app Observe dashboards.
+        Same URL resolution and header policy as `/observe/prometheus/query`.
+      responses:
+        '200':
+          description: Range query result (or configured=false with empty result)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObservePrometheusQueryResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/observe/prometheus/batch:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    post:
+      tags: [Observe]
+      summary: Proxy a batch of Prometheus queries
+      description: |
+        Runs up to 8 Prometheus instant/range queries in a single request.
+        Across all clients of a bucket, kive allows at most 2
+        in-flight PromQL calls to Prometheus (batches, single queries, and
+        alerts share the same slots). Extra queries wait for a slot until
+        the request deadline. Per-query failures (including timeouts) are
+        reported as an `error` on that item; the HTTP status stays 200. Same
+        URL resolution and header policy as `/observe/prometheus/query`
+        (browser Cookie/Authorization are not forwarded upstream). The UI
+        splits larger dashboard loads into sequential batches of 8.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ObservePrometheusBatchRequest'
+      responses:
+        '200':
+          description: Per-query results (or configured=false with empty results)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObservePrometheusBatchResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/runbooks:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Observe]
+      summary: List catalog runbooks
+      description: |
+        Returns runbook entries from `job_files` paths
+        `<job>/_prometheus/runbooks/<slug>.md`. No Prometheus allocation required.
+        Rendered in the kive UI under Alerts → Runbooks.
+      responses:
+        '200':
+          description: Runbook catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunbookEntry'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/runbooks/{job}/{slug}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Observe]
+      summary: Render one runbook
+      description: |
+        Returns GFM markdown from the catalog rendered to a sanitized HTML fragment
+        for the Alerts → Runbooks UI.
+      responses:
+        '200':
+          description: Rendered runbook
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunbookDetail'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/dashboards:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Observe]
+      summary: List catalog dashboard plugins
+      description: |
+        Returns in-app dashboard plugins from `job_files` paths
+        `<job>/_prometheus/dashboards/<slug>.js`. Jobs author plugins; the UI
+        loads them and queries Prometheus through the kive PromQL proxy.
+      responses:
+        '200':
+          description: Dashboard plugin catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DashboardPluginEntry'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/dashboards/{job}/{slug}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Observe]
+      summary: Fetch one dashboard plugin module
+      description: |
+        Returns the raw ES module source (`text/javascript`) for
+        `<job>/_prometheus/dashboards/<slug>.js` from the catalog.
+        The `{slug}` path segment may include a `.js` suffix (needed for
+        relative ES module imports such as `./metrics.js`).
+      responses:
+        '200':
+          description: Dashboard plugin JavaScript module
+          content:
+            text/javascript:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/workers:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Workers]
+      summary: List workers
+      description: Hosts from workspace/workers.conf with public ids (same rows as GET /cat/workers).
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Filter by worker_ip or worker_id substring
+        - name: labels
+          in: query
+          schema:
+            type: string
+          description: CSV of required worker labels
+        - name: zone
+          in: query
+          schema:
+            type: string
+          description: Filter by tags.zone
+      responses:
+        '200':
+          description: Workers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CatalogWorker'
+  /api/buckets/{bucketId}/workers/{host}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - $ref: '#/components/parameters/host'
+    get:
+      tags: [Workers]
+      summary: Get catalog worker by IP
+      responses:
+        '200':
+          description: Worker
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogWorker'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/buckets/{bucketId}/workers/facts:
+    post:
+      tags: [Workers]
+      summary: Collect worker facts (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                workers:
+                  type: string
+                  description: CSV of worker hosts
+                labels:
+                  type: string
+                  description: CSV of labels
+                concurrency:
+                  type: integer
+                  minimum: 1
+                  maximum: 64
+                  default: 1
+                ignore_failure:
+                  type: boolean
+      responses:
+        '202':
+          description: Run started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+
+  /api/buckets/{bucketId}/workers/uptime:
+    post:
+      tags: [Workers]
+      summary: Check worker uptime (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                workers:
+                  type: string
+                labels:
+                  type: string
+                concurrency:
+                  type: integer
+                  minimum: 1
+                  maximum: 64
+                  default: 1
+                ignore_failure:
+                  type: boolean
+      responses:
+        '202':
+          description: Run started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+
+  /api/buckets/{bucketId}/workers/sysstat:
+    post:
+      tags: [Workers]
+      summary: Collect worker sysstat snapshot (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                workers:
+                  type: string
+                labels:
+                  type: string
+                concurrency:
+                  type: integer
+                  minimum: 1
+                  maximum: 64
+                  default: 1
+                ignore_failure:
+                  type: boolean
+      responses:
+        '202':
+          description: Run started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+
+  /api/buckets/{bucketId}/workers/trust:
+    post:
+      tags: [Workers]
+      summary: Trust worker SSH hosts (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                workers:
+                  type: string
+                labels:
+                  type: string
+                concurrency:
+                  type: integer
+                  minimum: 1
+                  maximum: 64
+                  default: 1
+                force:
+                  type: boolean
+      responses:
+        '202':
+          description: Run started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+
+  /api/buckets/{bucketId}/workspace/disabled.conf:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+    get:
+      tags: [Workspace]
+      summary: Read disabled.conf
+      responses:
+        '200':
+          description: JSON document
+          content:
+            application/json:
+              schema: {}
+  /api/buckets/{bucketId}/files/{path}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - name: path
+        in: path
+        required: true
+        schema:
+          type: string
+        description: |
+          Source path (may include `/`). Reads are limited to `kive.conf`,
+          `workspace/**`, and `templates/**`. Server-owned `secrets/`, `data/`,
+          `.ssh/`, `logs/`, and `tmp/` are never accessible.
+        style: simple
+        explode: false
+    get:
+      tags: [Workspace]
+      summary: Read a source file
+      responses:
+        '200':
+          description: File contents
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/buckets/{bucketId}/push:
+    post:
+      tags: [Ship]
+      summary: Replace source content (async); optional server build/deploy
+      description: |
+        Accepts a locally built kive source tar (`bundle.json`, `kive.conf`, workspace
+        root confs, source trees, and optional promotion/webhook/observe confs). Authoritatively replaces
+        kive.conf, workspace, and templates; installs promotion.conf and webhook.conf
+        (block conf) when present in the bundle (omitted leaves the server copy
+        unchanged); clears tmp; preserves data, logs, secrets, SSH state,
+        bucket.json project/name, and `.kive/` source revisions. The server reloads
+        promotion.conf without restart.
+        By default the run stops after source commit (revision `build_result`
+        stays `pending`). Query `build=1` runs a server catalog build; `deploy=1`
+        runs server build then deploy in the same push worker (`deploy` implies
+        build). Each accepted push retains an immutable revision keyed by the
+        upload SHA-256. A build failure leaves the pushed source as current while
+        `last_successful` stays pointed at the prior good revision.
+        Returns **409** when consumer markers exist and the bucket already has 50
+        distinct promotable (`succeeded`+`changed`) deploy-history revisions.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: build
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Run server catalog build after source commit
+        - name: deploy
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Run server build and deploy after source commit
+      requestBody:
+        required: true
+        content:
+          application/vnd.kive.bundle+tar:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '202':
+          description: Push run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          description: Bundle exceeds server limits
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '415':
+          description: Unsupported content type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '507':
+          description: Insufficient disk space for staging and rollback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/buckets/{bucketId}/source/revisions:
+    get:
+      tags: [Ship]
+      summary: List retained source revisions
+      description: |
+        Returns the current source revision, last successful revision, and retained
+        immutable push/tree revisions for the bucket.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Source revision pointers and history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [current, last_successful, revisions]
+                properties:
+                  current:
+                    type: string
+                  last_successful:
+                    type: string
+                  revisions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        push_hash:
+                          type: string
+                        producer_build_hash:
+                          type: string
+                        bundle_version:
+                          type: integer
+                        created_at:
+                          type: string
+                        build_result:
+                          type: string
+                        kind:
+                          type: string
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/source/revisions/markers:
+    get:
+      tags: [Ship]
+      summary: List promotion marker files on a source bucket
+      description: |
+        Requires `features { promotion(true); }` in this bucket's `kive.conf`.
+        Returns 404 when the feature is not enabled.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Marker files keyed by downstream consumer bucket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  markers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PromotionMarkerFile'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/source/revisions/markers/{consumerId}:
+    get:
+      tags: [Ship]
+      summary: Read one consumer promotion marker file on a source bucket
+      description: |
+        Requires `features { promotion(true); }` in this bucket's `kive.conf`.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: consumerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-z]{6}$'
+      responses:
+        '200':
+          description: Marker file for the consumer bucket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionMarkerFile'
+        '404':
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Ship]
+      summary: Remove a consumer promotion marker file from a source bucket
+      description: |
+        Requires `features { promotion(true); }` in this bucket's `kive.conf`.
+        Deletes markers/{consumerId}.json on this source bucket.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: consumerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-z]{6}$'
+      responses:
+        '200':
+          description: Marker file removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/source/rollback:
+    post:
+      tags: [Ship]
+      summary: Roll source back to a retained revision and rebuild (async)
+      description: |
+        Atomically restores a retained source revision (default: last successful),
+        then runs build. Audited as a bucket run. Does not deploy.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision:
+                  type: string
+                  description: SHA-256 of a retained revision; defaults to last_successful
+      responses:
+        '202':
+          description: Rollback/build run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '507':
+          description: Insufficient disk space for rollback staging
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/buckets/{bucketId}/build:
+    post:
+      tags: [Ship]
+      summary: Start build (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/deploy:
+    post:
+      tags: [Ship]
+      summary: Start deploy (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: jobs
+          in: query
+          schema:
+            type: string
+        - name: force
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+        - name: dry_run
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                jobs:
+                  type: string
+                force:
+                  type: boolean
+                dry_run:
+                  type: boolean
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/deploy-schedule:
+    get:
+      tags: [Catalog]
+      summary: Read the automatic deploy window from kive.conf
+      description: |
+        Read-only. Reports whether `deploy.schedule` is set, whether a window is
+        open, the next opening, and the last automatic build-then-deploy run.
+        Manual deploy is not gated by this schedule.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Schedule status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configured, open_now, opening_started]
+                properties:
+                  configured:
+                    type: boolean
+                  open_now:
+                    type: boolean
+                  opening_started:
+                    type: boolean
+                  timezone:
+                    type: string
+                  next_window_start:
+                    type: string
+                    format: date-time
+                  last_started_at:
+                    type: string
+                    format: date-time
+                  last_run_id:
+                    type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/deploy-history:
+    get:
+      tags: [Catalog]
+      summary: List overall deploy history with per-job outcomes
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: jobs
+          in: query
+          description: Comma-separated job names; only deploys that include these jobs are returned
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+      responses:
+        '200':
+          description: Newest-first deploy history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/promotion:
+    get:
+      tags: [Settings]
+      summary: Get promotion config, runtime state, and history
+      description: |
+        Requires `features { promotion(true); }` in the bucket's `kive.conf`.
+        Returns 404 when the feature is not enabled.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Promotion config from promotion.conf plus promotion state (including history) from .kive/promotion-state.json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  config:
+                    $ref: '#/components/schemas/BucketPromotionConfig'
+                  state:
+                    $ref: '#/components/schemas/PromotionState'
+                  next_eligible_at:
+                    type: string
+                    format: date-time
+                    description: When auto-promote could next start (soak + schedule); omitted when already eligible, none pending, or pull is blocked
+                  next_eligible_revision:
+                    type: string
+                    description: Source revision hash of the pending promote candidate; omitted when none pending or pull is blocked
+                  next_eligible_revision_label:
+                    type: string
+                    description: Optional overall-version label for next_eligible_revision
+                  pull_blocked_reason:
+                    type: string
+                    description: Present when auto-promote must not pull (e.g. last_deploy_not_succeeded or promote_freeze); next_eligible_at is omitted in that case
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/promote:
+    post:
+      tags: [Ship]
+      summary: Promote workspace from configured source bucket (async)
+      description: |
+        Requires `features { promotion(true); }` in the bucket's `kive.conf`
+        (404 when disabled). Copies only `workspace/` from an eligible source
+        deploy-history revision, then builds and deploys on this bucket.
+        Auto-promote pulls only when this bucket's newest deploy succeeded
+        (or there is no deploy history). On build/deploy failure after workspace
+        replace, advances past that source revision to avoid retry loops. With
+        `force=true`, skips soak, allow-schedule windows, and the last-deploy
+        pull gate, may retry a failed revision, and does not require
+        promotion.enabled. Force does not bypass an active freeze schedule
+        (policy freeze); that returns 409.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: force
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                force:
+                  type: boolean
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/health_check:
+    post:
+      tags: [Ship]
+      summary: Start a background health sample (not an exclusive ship op)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                wait:
+                  type: boolean
+                  description: Ignored on the server. Samples are one-shot; wait retries stay on CLI health_check and deploy gates.
+                jobs:
+                  type: string
+                verbose:
+                  type: boolean
+                  description: When true, print per-worker pass lines and stream health hook stdout. Default is one pass line per job without hook stdout.
+                kind:
+                  type: string
+                  description: Health channel to run — all (default), liveness, or readiness.
+                  enum: [all, liveness, readiness]
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/health/status:
+    get:
+      tags: [Ship]
+      summary: Health status summary (read-only)
+      description: >-
+        Status page payload: overall `banner` state (operational/degraded/outage/unknown),
+        per-job rollup colors (gray/green/yellow/red), and per-job uptime for three fixed
+        windows. Each job carries a 30-character `days` string (oldest calendar day first;
+        `g` green, `y` yellow, `r` red, `.` no checks) starting at `days_start`, a
+        24-character `hours` string for today starting at `hours_start`, sparse
+        `day_details` / `hour_details` maps of healthy/unhealthy counts for slots with
+        failures, and `uptime` percentages for `today` / `last_7d` / `last_30d`.
+        Windows follow UTC calendar days and hours unless `tz` is a valid IANA timezone,
+        in which case they follow that zone's local midnight and local calendar days.
+        Hour keys in `hours` / `hour_details` stay UTC (`YYYY-MM-DDTHH`).
+        `overall_uptime` reports the same three windows across all jobs (null when a
+        window recorded no checks) and does not include worker SSH results. `workers`
+        is one fleet rollup with the same day/hour strip shape plus `hosts` (current
+        SSH snapshots). A red host counts toward `banner` outage. The UI slices the last
+        7 days from `days`. Also includes scheduler metadata and deploy-in-progress
+        overrides.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/healthTz'
+      responses:
+        '200':
+          description: Health status summary
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/health/status/workers:
+    get:
+      tags: [Ship]
+      summary: Fleet worker SSH health detail (read-only)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/healthTz'
+      responses:
+        '200':
+          description: Current host snapshots and recent SSH history across the catalog
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/health/status/workers/{ip}:
+    get:
+      tags: [Ship]
+      summary: Health status detail for one worker (read-only)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: ip
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Latest SSH snapshot and check history for the worker
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/health/status/{job}:
+    get:
+      tags: [Ship]
+      summary: Health status detail for one job (read-only)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/healthTz'
+        - name: job
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Allocation snapshot and check history for the job
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/run_command:
+    post:
+      tags: [Ship]
+      summary: Run a shell command on workers (async)
+      description: |
+        Provide either `command` (inline shell) or `script` (name of
+        `workspace/commands/<script>.sh`, installed via push). Not both.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                command:
+                  type: string
+                script:
+                  type: string
+                  description: Named script under workspace/commands/<name>.sh
+                workers:
+                  type: string
+                labels:
+                  type: string
+                concurrency:
+                  type: integer
+                  minimum: 0
+                  maximum: 64
+                  default: 1
+                  description: |
+                    Parallel SSH sessions. Default 1. With rolling, 0 means no fleet cap
+                    and each job uses max_concurrent_restarts.
+                health_check:
+                  type: boolean
+                ignore_failure:
+                  type: boolean
+                rolling:
+                  type: boolean
+                  description: |
+                    Stop deployed jobs on each wave, run the command, wait for SSH,
+                    start those jobs, and health-check before the next wave.
+                    Mutually exclusive with health_check and ignore_failure.
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/run_command/scripts:
+    get:
+      tags: [Ship]
+      summary: List named run_command scripts
+      description: |
+        Returns basenames of `workspace/commands/*.sh` installed in the bucket
+        (typically via `kive push`).
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Sorted script names
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/hooks:
+    post:
+      tags: [Ship]
+      summary: Run a CLI hook across allocations (async)
+      description: |
+        Equivalent to `kive hooks <hook> [job] [-- <args...>]`. Runs hooks registered
+        for the `cli` event only. When `job` is omitted, the hook runs on every job that
+        registers it for `cli`. Optional `args` are passed as positional argv to the
+        hook script (same as CLI `--` passthrough).
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hook]
+              properties:
+                hook:
+                  type: string
+                  description: Hook name (must start with hook_)
+                job:
+                  type: string
+                  description: Optional job name; omit to run on all matching jobs
+                args:
+                  type: array
+                  items:
+                    type: string
+                  description: Optional positional arguments passed to the hook script (cli event only)
+                verbose:
+                  type: boolean
+                  default: true
+                  description: When true (default), show preparing/running/ok and batch progress. Set false for intentional less-verbose output.
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/gc:
+    post:
+      tags: [Ship]
+      summary: Run GC (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: retain_days
+          in: query
+          schema:
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                retain_days:
+                  type: integer
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+
+
+  /api/buckets/{bucketId}/init:
+    post:
+      tags: [Ship]
+      summary: Run kive init / schema upgrade (async)
+      description: |
+        Runs `kive init` on the managed bucket. Safe on existing buckets —
+        refreshes default workspace files without wiping data.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/runs:
+    get:
+      tags: [Runs]
+      summary: List runs for a bucket
+      description: Includes retained completed runs loaded from disk after restart.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Run snapshots (newest first is client-sorted in UI)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunSnapshot'
+
+  /api/buckets/{bucketId}/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/bucketId'
+      - $ref: '#/components/parameters/runId'
+    get:
+      tags: [Runs]
+      summary: Get run status
+      description: Returns live or retained status. Restart-interrupted runs are terminal failures.
+      responses:
+        '200':
+          description: Run snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunSnapshot'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/runs/{runId}/logs:
+    get:
+      tags: [Runs]
+      summary: Long-poll run logs
+      description: Streams durable Activity output by byte cursor for live or retained runs.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/runId'
+        - name: after
+          in: query
+          schema:
+            type: integer
+            default: 0
+          description: Byte/cursor offset from prior response
+        - name: timeout
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+            default: 25
+          description: Seconds to wait for new lines
+      responses:
+        '200':
+          description: Log chunk
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunLogs'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/runs/{runId}/cancel:
+    post:
+      tags: [Runs]
+      summary: Cancel a running operation
+      description: |
+        Accepts cancellation for the bucket's active run and signals its worker
+        for graceful cleanup. After a bounded wait the server force-kills the
+        worker if needed. Status remains `running` until the worker exits, then
+        becomes `cancelled`; an accepted cancellation cannot later report
+        success. The inherited bucket lock remains held through cleanup and
+        forced termination. Remote or detached descendants may survive transport
+        loss, so cancellation does not guarantee remote process-tree termination.
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/runId'
+      responses:
+        '200':
+          description: Cancel requested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: string
+                    example: 'true'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/info:
+    get:
+      tags: [Catalog]
+      summary: Bucket summary counts
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BucketInfoSummary'
+
+  /api/buckets/{bucketId}/cat/{resource}:
+    get:
+      tags: [Catalog]
+      summary: "Catalog query (`kive cat`)"
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - name: resource
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [workers, jobs, allocations, deployments, hooks, ports, kv, certs]
+          description: Catalog resource name
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: labels
+          in: query
+          schema:
+            type: string
+        - name: zone
+          in: query
+          schema:
+            type: string
+        - name: jobs
+          in: query
+          schema:
+            type: string
+        - name: workers
+          in: query
+          schema:
+            type: string
+        - name: active
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+        - name: disabled
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+        - name: removed
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+        - name: listeners
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+        - name: namespace
+          in: query
+          schema:
+            type: string
+          description: KV get (with key)
+        - name: key
+          in: query
+          schema:
+            type: string
+          description: KV get (with namespace)
+        - name: reveal
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+          description: Reveal secret KV values
+      responses:
+        '200':
+          description: Catalog rows or object (shape depends on resource)
+          content:
+            application/json:
+              schema: {}
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/templates:
+    get:
+      tags: [Jobs]
+      summary: List job templates
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+      responses:
+        '200':
+          description: "Templates under `templates/`"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TemplateInfo'
+
+  /api/buckets/{bucketId}/jobs/{job}/files:
+    get:
+      tags: [Jobs]
+      summary: List job workspace files
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/job'
+        - name: prefix
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: File entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/JobFileEntry'
+
+  /api/buckets/{bucketId}/jobs/{job}/files/{path}:
+    get:
+      tags: [Jobs]
+      summary: Read a job workspace file
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/job'
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Relative path under the job (may include `/`)"
+      responses:
+        '200':
+          description: File content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobFileContent'
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /api/buckets/{bucketId}/jobs/{job}/{action}:
+    post:
+      tags: [Jobs]
+      summary: Start, stop, restart, or status a job (async)
+      parameters:
+        - $ref: '#/components/parameters/bucketId'
+        - $ref: '#/components/parameters/job'
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [start, stop, restart, status]
+        - name: forget
+          in: query
+          schema:
+            type: string
+            enum: ['true']
+          description: "Only valid with `stop`"
+        - name: allocations
+          in: query
+          schema:
+            type: string
+          description: Worker CSV / allocation filter
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                forget:
+                  type: boolean
+                allocations:
+                  type: string
+      responses:
+        '202':
+          description: Run accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_id:
+                    type: string
+                    format: uuid
+                  action:
+                    type: string
+                  job:
+                    type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Token from `--token` / `KIVE_SERVE_TOKEN`. It is never stored in a
+        JavaScript-readable cookie. Browser clients exchange it once at
+        `POST /api/auth/session`.
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: kive_server_session
+      description: |
+        Signed HttpOnly browser session from `POST /api/auth/session`.
+        State-changing requests also require the per-session `X-Kive-CSRF`
+        token (from the login response or `GET /api/auth/csrf`) and a matching
+        same-origin `Origin` header.
+  parameters:
+    csrf:
+      name: X-Kive-CSRF
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Required for unsafe requests authenticated by browser cookie.
+    bucketId:
+      name: bucketId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-z]{6}$'
+      description: Bucket id (6-character [0-9a-z] directory under the server root)
+    healthTz:
+      name: tz
+      in: query
+      required: false
+      schema:
+        type: string
+      description: >-
+        IANA timezone (for example `America/New_York`) used to bound Today and
+        7d/30d calendar windows on health status. Invalid or omitted values use UTC.
+    host:
+      name: host
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Worker IP (catalog worker_ip)
+    runId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    job:
+      name: job
+      in: path
+      required: true
+      schema:
+        type: string
+    projectQuery:
+      name: project
+      in: query
+      schema:
+        type: string
+      description: Filter buckets by project name
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    VersionInfo:
+      type: object
+      required: [version, git_hash]
+      properties:
+        version:
+          type: string
+          description: Release label (for example `v0.9.6`, or `dev`).
+        git_hash:
+          type: string
+          description: Git commit hash embedded at build time.
+
+    BucketMeta:
+      type: object
+      required: [project, name]
+      description: |
+        Request body for create/update. Only project and name are writable.
+        Including `promotion` returns 400; configure promotion.conf locally and push.
+      properties:
+        project:
+          type: string
+        name:
+          type: string
+        promotion:
+          $ref: '#/components/schemas/BucketPromotionConfig'
+          description: Not accepted on create/update (push-only via promotion.conf)
+
+    BucketPromotionConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        source_bucket_id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        soak:
+          type: integer
+          minimum: 1
+          description: Bake time after source deploy ends
+        soak_unit:
+          type: string
+          enum: [hours, days]
+        selection:
+          type: string
+          enum: [latest, fifo]
+          description: latest soaked changed deploy, or oldest not-yet-applied (FIFO)
+        schedule:
+          $ref: '#/components/schemas/PromotionSchedule'
+          nullable: true
+          description: Optional allow windows (when auto-promote may run)
+        freeze:
+          $ref: '#/components/schemas/PromotionFreeze'
+          nullable: true
+          description: Optional layered freeze (blocks auto and force while active)
+
+    PromotionFreeze:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+        schedule:
+          $ref: '#/components/schemas/PromotionSchedule'
+          nullable: true
+          description: Nested timezone/windows; omit or empty windows = always frozen when enabled
+
+    PromotionSchedule:
+      type: object
+      required: [windows]
+      properties:
+        timezone:
+          type: string
+          description: IANA timezone; when omitted, inherits timezone from kive.conf (default UTC)
+        windows:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PromotionScheduleWindow'
+
+    PromotionScheduleWindow:
+      type: object
+      required: [recurrence, start, end]
+      properties:
+        recurrence:
+          type: string
+          enum: [daily, weekly, monthly, yearly]
+        days:
+          type: array
+          items:
+            type: string
+            enum: [mon, tue, wed, thu, fri, sat, sun]
+          description: Required for weekly
+        monthly_by:
+          type: string
+          enum: [day, weekday]
+          description: Required for monthly and yearly
+        week:
+          type: string
+          enum: [first, second, third, fourth, last]
+        weekday:
+          type: string
+          enum: [mon, tue, wed, thu, fri, sat, sun]
+        monthdays:
+          type: array
+          items:
+            oneOf:
+              - type: integer
+                minimum: 1
+                maximum: 31
+              - type: string
+                enum: [last]
+        months:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 12
+          description: Required for yearly; optional filter otherwise
+        start:
+          type: string
+          description: Local HH:MM
+          example: "22:00"
+        end:
+          type: string
+          description: Local HH:MM; if end <= start, range wraps midnight
+          example: "06:00"
+
+    PromotionState:
+      type: object
+      properties:
+        last_source_revision:
+          type: string
+        last_source_run_id:
+          type: string
+        last_attempt_at:
+          type: string
+        last_success_at:
+          type: string
+        last_status:
+          type: string
+          enum: [idle, running, succeeded, failed]
+        last_error:
+          type: string
+        history:
+          type: array
+          description: Newest-first promote attempts retained in promotion state (capped)
+          items:
+            $ref: '#/components/schemas/PromotionHistoryEntry'
+
+    PromotionHistoryEntry:
+      type: object
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        source_bucket_id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        source_revision:
+          type: string
+        source_run_id:
+          type: string
+        force:
+          type: boolean
+        status:
+          type: string
+          enum: [running, succeeded, failed]
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        error:
+          type: string
+
+    PromotionMarkerFile:
+      type: object
+      properties:
+        consumer_bucket_id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        selection:
+          type: string
+          enum: [latest, fifo]
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromotionMarkerEntry'
+
+    PromotionMarkerEntry:
+      type: object
+      properties:
+        source_revision:
+          type: string
+        source_run_id:
+          type: string
+        promote_run_id:
+          type: string
+          format: uuid
+        promoted_at:
+          type: string
+          format: date-time
+
+    BucketInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        project:
+          type: string
+        name:
+          type: string
+        bucket_path:
+          type: string
+        bucket_id:
+          type: string
+        status:
+          type: string
+        generation:
+          type: integer
+        promotion:
+          $ref: '#/components/schemas/BucketPromotionConfig'
+        features:
+          type: object
+          description: Product feature flags from kive.conf features { … }
+          properties:
+            promotion:
+              type: boolean
+              description: When true, Promotion UI and promotion/marker APIs are available
+
+    BucketInfoSummary:
+      type: object
+      properties:
+        bucket_id:
+          type: string
+        generation:
+          type: integer
+        workers:
+          type: integer
+        jobs:
+          type: integer
+        allocations:
+          type: integer
+        deployments:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+          description: UTC RFC3339Nano time when the bucket row was first created
+        initialized_at:
+          type: string
+          format: date-time
+          description: UTC RFC3339Nano time of the last successful kive init / reinit
+
+    CatalogWorker:
+      type: object
+      required: [worker_id, worker_ip]
+      properties:
+        worker_id:
+          type: string
+          description: 6-character public worker id
+        worker_ip:
+          type: string
+        memory:
+          type: string
+          description: available_memory_mb as catalog string
+        cpu:
+          type: string
+          description: available_cpu_mhz as catalog string
+        position:
+          type: integer
+        labels:
+          type: array
+          items:
+            type: string
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+
+    SSHKeyMeta:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        filename:
+          type: string
+
+    WebhookMeta:
+      type: object
+      properties:
+        configured:
+          type: boolean
+          description: True when webhook.conf is present on the bucket (from kive push)
+        url:
+          type: string
+          description: First override URL from webhook.conf (empty when disabled); prefer entries
+        entries:
+          type: array
+          description: Bucket override webhook entries (empty when disabled or missing)
+          items:
+            $ref: '#/components/schemas/WebhookEntryMeta'
+        server_default:
+          type: boolean
+          description: True when the server has default webhook entries configured
+
+    WebhookEntryMeta:
+      type: object
+      properties:
+        url:
+          type: string
+        timeout_ms:
+          type: integer
+          description: Effective HTTP timeout in milliseconds (default 5000)
+        retry:
+          type: integer
+          description: Extra attempts after the first (0 = no retry)
+        events:
+          type: array
+          items:
+            type: string
+            enum: [run.started, run.succeeded, run.failed]
+          description: Subscribed lifecycle events (default run.failed)
+
+    KiveSettings:
+      type: object
+      description: kive.conf fields exposed as JSON (subset may vary)
+      additionalProperties: true
+      properties:
+        use_sudo:
+          type: boolean
+        ssh_user:
+          type: string
+        ssh_key:
+          type: string
+        ssh_port:
+          type: integer
+        health_wait_seconds:
+          type: integer
+          minimum: 0
+          description: Default max seconds to retry worker SSH and each health channel when waiting (1 attempt/second); default 180; 0 means a single attempt; kind-local or job health_check.wait overrides per channel
+        port_range:
+          type: string
+          description: Inclusive min,max port pool for kive-assigned job ports (e.g. "30000,39999")
+        certs_ttl:
+          type: integer
+          minimum: 0
+          description: Days until generated leaf certificates expire (0 treated as 60)
+        certs_renewal_buffer:
+          type: integer
+          minimum: 0
+          description: Regenerate leaf certs when within this many days of NotAfter; also CA expiring warning window
+        jobs_profile:
+          type: string
+          description: Basename token for bucket.jobs.<profile>.conf (empty uses bucket.jobs.conf)
+        timezone:
+          type: string
+          description: Bucket default IANA timezone for promotion and hook schedules (default UTC); schedule-local timezone overrides
+
+    RunAccepted:
+      type: object
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [running, succeeded, failed, cancelled]
+
+    RunSnapshot:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        bucket_id:
+          type: string
+          pattern: '^[0-9a-z]{6}$'
+        op:
+          type: string
+        status:
+          type: string
+          enum: [running, succeeded, failed, cancelled]
+        error:
+          type: string
+        result: {}
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        audit:
+          type: array
+          items:
+            type: string
+
+    RunLogs:
+      type: object
+      properties:
+        cursor:
+          type: integer
+        lines:
+          type: array
+          items:
+            type: string
+        eof:
+          type: boolean
+
+    ObserveClickHouseStatus:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        ok:
+          type: boolean
+        source:
+          type: string
+          description: "`bucket` when observe.conf sets clickhouse.dsn, `server` when using the server default, empty when unset"
+          enum: [bucket, server, ""]
+        error:
+          type: string
+
+    ObserveAlertsResult:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        source:
+          type: string
+          description: "`observe.conf` when prometheus.url is set, `allocation` when using the allocated Prometheus job, empty when unset"
+          enum: [observe.conf, allocation, ""]
+        prometheus_url:
+          type: string
+        alerts:
+          type: array
+          items:
+            type: object
+            properties:
+              state:
+                type: string
+                enum: [firing, pending]
+              name:
+                type: string
+              labels:
+                type: object
+                additionalProperties:
+                  type: string
+              annotations:
+                type: object
+                additionalProperties:
+                  type: string
+              active_at:
+                type: string
+                format: date-time
+              value:
+                type: string
+
+    ObserveAlertHistoryResult:
+      type: object
+      properties:
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              observed_at:
+                type: string
+                format: date-time
+              fingerprint:
+                type: string
+              name:
+                type: string
+              state:
+                type: string
+                enum: [pending, firing, resolved]
+              labels:
+                type: object
+                additionalProperties:
+                  type: string
+              annotations:
+                type: object
+                additionalProperties:
+                  type: string
+              value:
+                type: string
+              active_at:
+                type: string
+                format: date-time
+              severity:
+                type: string
+
+    ObserveAlertAnalyticsResult:
+      type: object
+      properties:
+        window:
+          type: string
+          enum: [24h, 7d, 30d]
+        since:
+          type: string
+          format: date-time
+        unit:
+          type: string
+          enum: [hour, 8h, day]
+          description: 24h is hour, 7d is 8h, 30d is day.
+        totals:
+          type: object
+          properties:
+            pending:
+              type: integer
+            firing:
+              type: integer
+            resolved:
+              type: integer
+            alerts:
+              type: integer
+              description: Distinct alert names in the window
+        median_resolve_ms:
+          type: integer
+          description: Median milliseconds from each firing row to the next resolved row. Omitted when nothing resolved.
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              bucket:
+                type: string
+                description: UTC hour or 8-hour start `YYYY-MM-DDTHH`, or day `YYYY-MM-DD`
+              pending:
+                type: integer
+              firing:
+                type: integer
+              resolved:
+                type: integer
+        top:
+          type: array
+          maxItems: 100
+          description: Up to 100 alert names ordered by firing count descending, then name ascending.
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              severity:
+                type: string
+              firing:
+                type: integer
+              resolved:
+                type: integer
+              median_resolve_ms:
+                type: integer
+
+    ObservePrometheusQueryResult:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        source:
+          type: string
+          enum: [observe.conf, allocation, ""]
+        prometheus_url:
+          type: string
+        status:
+          type: string
+        data:
+          type: object
+          description: Prometheus query data payload (`resultType` + `result`)
+          additionalProperties: true
+        error:
+          type: string
+        errorType:
+          type: string
+
+    ObservePrometheusMetricsResult:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        source:
+          type: string
+          enum: [observe.conf, allocation, ""]
+        prometheus_url:
+          type: string
+        job:
+          type: string
+        metrics:
+          type: array
+          items:
+            type: string
+        truncated:
+          type: boolean
+
+    ObservePrometheusBatchRequest:
+      type: object
+      required: [queries]
+      properties:
+        queries:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [id, kind, query]
+            properties:
+              id:
+                type: string
+                description: Client-assigned unique id echoed back on the matching result
+              kind:
+                type: string
+                enum: [instant, range]
+              query:
+                type: string
+                maxLength: 8192
+              start:
+                type: string
+                description: Unix timestamp (seconds); required when kind=range
+              end:
+                type: string
+                description: Unix timestamp (seconds); required when kind=range
+              step:
+                type: string
+                description: Step width in seconds (must be positive); required when kind=range
+
+    ObservePrometheusBatchResult:
+      type: object
+      properties:
+        configured:
+          type: boolean
+        source:
+          type: string
+          enum: [observe.conf, allocation, ""]
+        prometheus_url:
+          type: string
+        results:
+          type: array
+          description: One entry per input query, in input order
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              status:
+                type: string
+                enum: [success, error]
+              data:
+                type: object
+                description: Prometheus query data payload (`resultType` + `result`); omitted on error
+                additionalProperties: true
+              error:
+                type: string
+              errorType:
+                type: string
+
+    ObserveClickHouseQueryRequest:
+      type: object
+      properties:
+        sql:
+          type: string
+          description: Optional advanced SQL; when empty, server builds the default kive.logs query
+        job:
+          type: string
+          description: >-
+            Filter Job (guided query only). Bound as a native ClickHouse query
+            parameter, never concatenated into SQL text.
+        allocation:
+          type: string
+          description: >-
+            Filter Allocation (guided query only). Bound as a native ClickHouse
+            query parameter, never concatenated into SQL text.
+        from:
+          type: string
+          description: Inclusive (or exclusive, see after_exclusive) lower time bound, "YYYY-MM-DD HH:MM[:SS]" (UTC), guided query only
+        to:
+          type: string
+          description: Exclusive upper time bound, "YYYY-MM-DD HH:MM[:SS]" (UTC), guided query only
+        preset:
+          type: string
+          enum: ['', errors]
+          description: Named guided-query filter resolved server-side (e.g. "errors" = SeverityText = error)
+        search:
+          type: string
+          maxLength: 256
+          description: >-
+            Case-insensitive substring filter on log Body (guided query only).
+            Bound as a native ClickHouse query parameter, never concatenated
+            into SQL text.
+        after_exclusive:
+          type: boolean
+          description: When true, use "Timestamp > from" instead of "Timestamp >= from" (used for incremental/live-poll fetches)
+        max_rows:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          default: 200
+
+    ObserveClickHouseQueryResult:
+      type: object
+      properties:
+        columns:
+          type: array
+          items:
+            type: string
+        rows:
+          type: array
+          items:
+            type: array
+            items: {}
+        row_count:
+          type: integer
+        elapsed_ms:
+          type: integer
+        truncated:
+          type: boolean
+        sql:
+          type: string
+          description: >-
+            Human-readable, self-contained rendering of the query (filter values
+            inlined). For guided queries, the value actually executed against
+            ClickHouse instead binds job/allocation/time-range as native query
+            parameters rather than this literal text.
+
+    TemplateInfo:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+
+    JobFileEntry:
+      type: object
+      properties:
+        path:
+          type: string
+        type:
+          type: string
+        size:
+          type: integer
+
+    JobFileContent:
+      type: object
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+        encoding:
+          type: string
+          example: utf-8
+
+    RunbookEntry:
+      type: object
+      properties:
+        job:
+          type: string
+        slug:
+          type: string
+
+    RunbookDetail:
+      type: object
+      properties:
+        job:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+        html:
+          type: string
+          description: HTML fragment from GFM markdown
+
+    DashboardPluginEntry:
+      type: object
+      properties:
+        job:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+        kind:
+          type: string
+          description: Optional plugin kind from meta (e.g. list, detail)

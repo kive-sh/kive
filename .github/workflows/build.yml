@@ -1,0 +1,76 @@
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Assert public tree
+        run: |
+          set -euo pipefail
+          for p in server edit push cmd/server.go cmd/server_worker.go cmd/push.go cmd/edit.go public-docs/reference/cli/server.md; do
+            if [ ! -e "$p" ]; then
+              echo "missing public path: $p" >&2
+              exit 1
+            fi
+          done
+          if [ -d docs/src ] || [ -d public-docs/tutorial ] || [ -d notes ]; then
+            echo "Starlight source, public-docs/tutorial, and notes/ must not be in the public snapshot" >&2
+            exit 1
+          fi
+          if [ ! -d public-docs/reference ]; then
+            echo "public-docs/reference must ship in the public snapshot" >&2
+            exit 1
+          fi
+          if find . -path './.git' -prune -o \( \
+            -name '*_test.go' -o \
+            -name '*.spec.js' -o \
+            -name '*.test.js' -o \
+            -name 'playwright.config.js' -o \
+            -name 'conftest.py' -o \
+            -name 'test_*.py' -o \
+            -name '*_test.py' -o \
+            -type d \( -name tests -o -name testdata -o -name a11y -o -name edit-a11y -o -name pytest -o -name storetest -o -name integration \) \
+          \) -print | grep -q .; then
+            echo "unit tests, integration tests, or UI automation tests are present" >&2
+            find . -path './.git' -prune -o \( \
+              -name '*_test.go' -o \
+              -name '*.spec.js' -o \
+              -name '*.test.js' -o \
+              -name 'playwright.config.js' -o \
+              -name 'conftest.py' -o \
+              -name 'test_*.py' -o \
+              -name '*_test.py' -o \
+              -type d \( -name tests -o -name testdata -o -name a11y -o -name edit-a11y -o -name pytest -o -name storetest -o -name integration \) \
+            \) -print
+            exit 1
+          fi
+          if grep -rIl --exclude-dir=.git --include='*.go' -e 'go:build integration' -e '"testing"' .; then
+            echo "Go unit tests or integration-tagged sources are present" >&2
+            exit 1
+          fi
+          if [ ! -f RELEASE_NOTES.md ] || ! grep -q '^# ' RELEASE_NOTES.md; then
+            echo "public snapshot requires RELEASE_NOTES.md with a release note heading" >&2
+            exit 1
+          fi
+
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y gcc
+
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+        run: make build
