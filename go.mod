@@ -4,7 +4,7 @@
 
 module kive
 
-go 1.23.1
+go 1.25.0
 
 require (
 	github.com/gogo/protobuf v1.3.2
@@ -19,8 +19,8 @@ require (
 	github.com/spf13/cobra v1.8.1
 	github.com/tetratelabs/wazero v1.10.1
 	github.com/yuin/goldmark v1.7.8
-	golang.org/x/crypto v0.36.0
-	golang.org/x/sys v0.35.0
+	golang.org/x/crypto v0.51.0
+	golang.org/x/sys v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
@@ -41,8 +41,8 @@ require (
 	github.com/spf13/pflag v1.0.5 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
-	golang.org/x/net v0.30.0 // indirect
+	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/oauth2 v0.30.0 // indirect
-	golang.org/x/text v0.28.0 // indirect
+	golang.org/x/text v0.37.0 // indirect
 	google.golang.org/protobuf v1.36.5 // indirect
 )
