@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy New Allocations",
+    "output": "docs/diagrams/deploy-sequence-rollout.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 320, "label": "Needs rollout" },
+    { "from": 340, "to": 600, "label": "Start batches" }
+  ],
+  "messages": [
+    { "id": "needs-rollout", "from": "deploy", "to": "store", "y": 200, "label": "JobNeedsRollout", "variant": "default" },
+    { "id": "needs-back", "from": "store", "to": "deploy", "y": 248, "label": "rollout, or deploy_skip", "variant": "return" },
+    { "id": "membership-acl", "from": "deploy", "to": "workers", "y": 308, "label": "metrics-acl", "variant": "emphasis" },
+    { "id": "start-health", "from": "deploy", "to": "workers", "y": 364, "label": "pre-batch health", "variant": "security" },
+    { "id": "start-batch", "from": "deploy", "to": "workers", "y": 412, "label": "rsync, then runner start", "variant": "emphasis" },
+    { "id": "after-started", "from": "deploy", "to": "hooks", "y": 460, "label": "after_allocation_started", "variant": "default" },
+    { "id": "promote-start", "from": "deploy", "to": "store", "y": 508, "label": "promote batch hashes", "variant": "emphasis" },
+    { "id": "post-health", "from": "deploy", "to": "workers", "y": 556, "label": "post-batch health", "variant": "security" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 192, "to": 572, "type": "backend" },
+    { "participant": "store", "from": 192, "to": 264, "type": "database" },
+    { "participant": "store", "from": 500, "to": 532, "type": "database" },
+    { "participant": "workers", "from": 300, "to": 436, "type": "external" },
+    { "participant": "workers", "from": 548, "to": 572, "type": "external" },
+    { "participant": "hooks", "from": 452, "to": 484, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Before restart",
+      "items": [
+        "Each job in deployment_order is considered after reconcile",
+        "New allocations publish membership ACLs before any reload or restart",
+        "Updated allocations continue in the next diagram"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Skip",
+      "items": [
+        "prepareFailed jobs are not rsynced",
+        "JobNeedsRollout false without --force records deploy_skip",
+        "--force still rolls out and skips only pre-batch health"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Start batch",
+      "items": [
+        "Batch size is max_concurrent_starts, capped by max_concurrent_syncs",
+        "Workers in a batch follow rollout_order",
+        "A health failure marks only this batch health_failed"
+      ]
+    }
+  ]
+}

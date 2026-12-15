@@ -1,0 +1,22 @@
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+#
+# Operator-owned unit. The Makefile substitutes @SERVICE_USER@,
+# @WORKING_DIRECTORY@, and @EXEC_START@ at install.
+
+[Unit]
+Description=Kive job systemd_service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@WORKING_DIRECTORY@
+ExecStart=@EXEC_START@
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

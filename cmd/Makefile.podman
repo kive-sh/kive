@@ -1,0 +1,14 @@
+.PHONY: start stop restart status
+
+KUBE ?= kube.yml
+
+start:
+	podman kube play --replace $(KUBE)
+
+stop:
+	podman kube down $(KUBE)
+
+restart: stop start
+
+status:
+	podman pod ps

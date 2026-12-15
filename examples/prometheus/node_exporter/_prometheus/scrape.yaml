@@ -1,0 +1,13 @@
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+
+- job_name: node_exporter
+  metrics_path: /metrics
+  sample_limit: 5000
+  body_size_limit: 10MB
+  static_configs:
+    - targets:
+        - kive:port/node_exporter_metrics_port
+      labels:
+        kive_job: node_exporter
