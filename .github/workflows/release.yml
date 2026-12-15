@@ -1,0 +1,160 @@
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+
+name: release
+
+# Build CGO binaries, attach them to a GitHub Release, and publish the UBI image.
+# Triggered when a release is published, or manually via workflow_dispatch.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to upload binaries to (e.g. v0.9.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          # macos-15 is arm64. macos-15-intel is the standard x86_64 image.
+          # macos-14 retired 2026-11-02; macos-13 retired 2025-12-04.
+          - os: macos-15
+            goos: darwin
+            goarch: arm64
+          - os: macos-15-intel
+            goos: darwin
+            goarch: amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc
+
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          VERSION="${{ github.event.release.tag_name || inputs.tag }}"
+          VERSION="${VERSION#v}"
+          GIT_HASH="$(git rev-parse --short HEAD)"
+          OUT="kive-v${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          go build -ldflags "-X kive/buildinfo.GitHash=${GIT_HASH} -X kive/buildinfo.Version=v${VERSION}" -o kive .
+          tar -czf "${OUT}.tar.gz" kive
+          shasum -a 256 "${OUT}.tar.gz" | awk '{print $1}' > "${OUT}.tar.gz.sha256"
+          echo "ASSET_BASE=${OUT}" >> "$GITHUB_ENV"
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release upload "$TAG" \
+            "${ASSET_BASE}.tar.gz" \
+            "${ASSET_BASE}.tar.gz.sha256" \
+            --clobber
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish combined SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release download "$TAG" --pattern '*.tar.gz.sha256' --dir sums
+          {
+            echo "# SHA256 checksums for ${TAG}"
+            for f in sums/*.sha256; do
+              base="$(basename "$f" .sha256)"
+              printf '%s  %s\n' "$(tr -d ' \n' < "$f")" "$base"
+            done | sort
+          } > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+
+  container:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ github.event.release.tag_name || inputs.tag }}"
+          GIT_HASH="$(git rev-parse --short HEAD)"
+          IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f Containerfile \
+            --build-arg "GIT_HASH=${GIT_HASH}" \
+            --build-arg "VERSION=${VERSION}" \
+            -t "${IMAGE}:${VERSION}-${{ matrix.arch }}" \
+            .
+          docker push "${IMAGE}:${VERSION}-${{ matrix.arch }}"
+
+  container-manifest:
+    needs: container
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Publish multi-arch tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ github.event.release.tag_name || inputs.tag }}"
+          IMAGE="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:latest" \
+            "${IMAGE}:${VERSION}-amd64" \
+            "${IMAGE}:${VERSION}-arm64"
+          gh api --method PATCH \
+            -H "Accept: application/vnd.github+json" \
+            "/orgs/${GITHUB_REPOSITORY%%/*}/packages/container/${GITHUB_REPOSITORY##*/}" \
+            -f visibility=public \
+            || echo "container: package visibility unchanged"

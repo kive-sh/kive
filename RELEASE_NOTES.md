@@ -1,0 +1,42 @@
+<!--
+This is free and unencumbered software released into the public domain.
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+this software for any purpose. See the LICENSE file (The Unlicense).
+-->
+
+# Release notes
+
+## v0.18.2 — first release on kive-sh
+
+First open-source release under the [kive-sh](https://github.com/kive-sh) organization.
+
+- **Engine** — this repository (`kive-sh/kive`): CLI and server only; tests and private tooling stay on `kive-sh-private/kive-go`.
+- **Docs** — https://kive-sh.github.io/kive_docs/
+- **Kits** — public job archives on `kive-sh/postgres`, `kive-sh/zookeeper`, `kive-sh/kive_server`, and `kive-sh/observable` (GitHub Releases per job).
+
+## What this snapshot contains
+
+Public snapshot of Kive, an agentless PaaS for a fixed Linux SSH fleet.
+
+The CLI and server on a local bucket: `kive init`, `kive build`, `kive deploy`, plus `kive server` and `kive push`. Workers are reached over SSH and rsync. Engine reference markdown ships under `public-docs/reference/`.
+
+`snapshot/` is the push-bundle pack and unpack code.
+
+## Highlights (v0.18.x)
+
+- **CLI** — use **`kive server`** for the ops browser UI (`kive edit` removed).
+- **Deploy** — `kive deploy` runs worker setup before the generation bump (same work as **`kive worker setup`** for missing tools and host profile).
+- **Workers** — deploy and setup pin SSH host keys only for workers not already in `known_hosts`.
+- **Alerts** — `webhook.conf` can subscribe to `alert.firing` and `alert.resolved` via the Observe sampler.
+
+## License
+
+Source code in this snapshot is dedicated to the public domain under [The Unlicense](LICENSE).
+
+## Not in this snapshot
+
+Unit tests, integration tests, and UI automation are not published with the snapshot.
+
+## Install
+
+GitHub Releases for this tag attach prebuilt binaries (`linux` / `darwin`, `amd64` / `arm64`) as `.tar.gz` archives with `.sha256` sidecars. Build from this tree with `make build` when you need a custom revision.

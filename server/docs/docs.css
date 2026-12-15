@@ -1,0 +1,29 @@
+/* This is free and unencumbered software released into the public domain.
+ * Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+ * this software for any purpose. See the LICENSE file (The Unlicense).
+ */
+
+body {
+  margin: 0;
+  background: #fafafa;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem;
+  background: #1b2430;
+  color: #e8eef4;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+.top a {
+  color: #7dd3c0;
+}
+
+.top .muted {
+  color: #9aabbc;
+  font-size: 0.9rem;
+}
