@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Reconcile",
+    "output": "docs/diagrams/deploy-sequence-reconcile.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 600, "label": "Reconcile" }
+  ],
+  "messages": [
+    { "id": "list-stopped", "from": "deploy", "to": "store", "y": 196, "label": "ListStoppedAllocations", "variant": "default" },
+    { "id": "stopped-back", "from": "store", "to": "deploy", "y": 240, "label": "removed and disabled in filter", "variant": "return" },
+    { "id": "stop-health", "from": "deploy", "to": "workers", "y": 288, "label": "pre-batch health", "variant": "security" },
+    { "id": "stop-rsync", "from": "deploy", "to": "workers", "y": 332, "label": "runner stop, then rsync", "variant": "emphasis" },
+    { "id": "after-stopped", "from": "deploy", "to": "hooks", "y": 376, "label": "after_allocation_stopped", "variant": "default" },
+    { "id": "promote-removed", "from": "deploy", "to": "store", "y": 420, "label": "promote removed hashes only", "variant": "emphasis" },
+    { "id": "stop-post-health", "from": "deploy", "to": "workers", "y": 464, "label": "post-batch health", "variant": "security" },
+    { "id": "drop-artifacts", "from": "deploy", "to": "workers", "y": 508, "label": "delete artifacts, off-catalog bucket", "variant": "default" },
+    { "id": "purge-kv", "from": "deploy", "to": "store", "y": 552, "label": "drop hash rows, purgeHookKV", "variant": "default" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 568, "type": "backend" },
+    { "participant": "store", "from": 188, "to": 256, "type": "database" },
+    { "participant": "store", "from": 412, "to": 444, "type": "database" },
+    { "participant": "store", "from": 544, "to": 568, "type": "database" },
+    { "participant": "workers", "from": 280, "to": 356, "type": "external" },
+    { "participant": "workers", "from": 456, "to": 524, "type": "external" },
+    { "participant": "hooks", "from": 368, "to": 400, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Once, before jobs",
+      "items": [
+        "Removed and disabled allocations stop before any start or restart",
+        "Batches follow rollout_order and max_concurrent_stops",
+        "Off-catalog jobs use one batch, capped by max_concurrent_syncs"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Stop rules",
+      "items": [
+        "--force skips pre-batch health and still runs post-batch health",
+        "Disabled allocations stop and stay unpromoted",
+        "Removed allocations promote, then lose artifacts and hash rows"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Dead workers",
+      "items": [
+        "A removed worker missing from the catalog is treated as dead",
+        "Stop is best-effort and rsync is skipped",
+        "The bucket tree is removed, then the job loop starts"
+      ]
+    }
+  ]
+}

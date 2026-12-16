@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<!--
+This is free and unencumbered software released into the public domain.
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+this software for any purpose. See the LICENSE file (The Unlicense).
+-->
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Kive</title>
+  <script src="/theme-boot.js"></script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&family=Literata:opsz,wght@7..72,600;7..72,700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell" id="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-block">
+        <a class="brand" href="#/" data-link>
+          <span class="brand-mark">K</span>
+          <span class="brand-text">Kive</span>
+        </a>
+        <p class="brand-version" id="brand-version" hidden></p>
+      </div>
+      <nav class="side-nav" id="side-nav"></nav>
+    </aside>
+    <button type="button" class="btn btn-ghost btn-icon sidebar-tray sidebar-tray-collapse" id="btn-sidebar-collapse" aria-label="Collapse navigation" aria-controls="sidebar" aria-expanded="true">
+      <svg class="btn-icon-svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M14.25 2a.75.75 0 0 0-.75.75v10.5a.75.75 0 0 0 1.5 0V2.75A.75.75 0 0 0 14.25 2Zm-5.03 2.22a.75.75 0 0 0-1.06 0L4.41 8l3.75 3.75a.75.75 0 1 0 1.06-1.06L6.06 8l3.16-3.16a.75.75 0 0 0 0-1.06Z"/>
+      </svg>
+    </button>
+    <button type="button" class="btn btn-ghost btn-icon sidebar-tray sidebar-tray-expand" id="btn-sidebar-expand" aria-label="Expand navigation" aria-controls="sidebar" aria-expanded="false" hidden>
+      <svg class="btn-icon-svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path fill="currentColor" d="M1.75 2a.75.75 0 0 1 .75.75v10.5a.75.75 0 0 1-1.5 0V2.75A.75.75 0 0 1 1.75 2Zm5.03 2.22a.75.75 0 0 1 1.06 0l3.75 3.75a.75.75 0 0 1 0 1.06l-3.75 3.75a.75.75 0 0 1-1.06-1.06L9.94 8 6.78 4.84a.75.75 0 0 1 0-1.06Z"/>
+      </svg>
+    </button>
+
+    <div class="main-col">
+      <header class="topbar" id="topbar">
+        <button type="button" class="btn btn-ghost sidebar-toggle" id="btn-sidebar" aria-label="Open navigation menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <div class="crumbs" id="crumbs"></div>
+        <button type="button" class="btn btn-ghost btn-sm theme-toggle" id="theme-toggle" aria-label="Switch to light mode">
+          <span class="theme-toggle-label">Light</span>
+        </button>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+      <main class="content" id="app" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="activity-dock" class="activity-dock">
+    <div id="logs-panel" class="logs-panel collapsed" aria-hidden="true">
+      <div class="logs-resize" id="logs-resize" title="Drag or use arrow keys to resize" role="separator" tabindex="-1" aria-orientation="horizontal" aria-label="Resize activity logs" aria-controls="logs-live" aria-valuemin="25" aria-valuemax="78"></div>
+      <div class="logs-panel-head">
+        <div>
+          <span class="logs-title">Activity</span>
+          <span class="muted" id="logs-run-label"></span>
+        </div>
+        <div class="row-gap">
+          <label class="check-label logs-auto-open" title="Auto-open Activity when a run starts or fails">
+            <input type="checkbox" id="chk-logs-auto-open" checked />
+            <span>Auto-open</span>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-logs-cancel" disabled>Cancel</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-logs-follow" aria-pressed="true" title="Pause auto-scroll">Pause</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-logs-copy">Copy</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-logs-clear">Clear</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-logs-collapse">Collapse</button>
+        </div>
+      </div>
+      <pre id="logs-live" class="logs-body" role="region" tabindex="0" aria-label="Activity log output"></pre>
+    </div>
+    <aside id="status-bar" class="status-bar idle" role="status" aria-live="polite" aria-atomic="true">
+      <div class="status-progress" aria-hidden="true"></div>
+      <div class="status-chrome">
+        <button type="button" class="status-main" id="btn-status-open" title="Toggle activity panel" aria-controls="logs-panel" aria-expanded="false">
+          <div class="status-dot" aria-hidden="true"></div>
+          <div class="status-copy">
+            <strong id="status-title">Activity</strong>
+            <span id="status-detail">No active run</span>
+          </div>
+        </button>
+        <div id="status-recovery" class="status-recovery hidden" role="group" aria-label="Recovery actions"></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-status-dismiss" title="Clear status">Dismiss</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon btn-terminal-toggle" id="btn-logs-toggle" aria-controls="logs-panel" aria-expanded="false" aria-label="Toggle activity terminal" title="Toggle activity terminal">
+          <svg class="btn-icon-svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path fill="currentColor" d="M3.22 4.22a.75.75 0 0 1 1.06 0l2.75 2.75a.75.75 0 0 1 0 1.06l-2.75 2.75a.75.75 0 0 1-1.06-1.06L5.44 8 3.22 5.28a.75.75 0 0 1 0-1.06ZM8.25 9.5a.75.75 0 0 0 0 1.5h4a.75.75 0 0 0 0-1.5h-4Z"/>
+          </svg>
+        </button>
+      </div>
+    </aside>
+  </div>
+
+  <div id="toast-root" class="toast-root"></div>
+  <div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
+  <div id="auth-gate" class="auth-gate hidden" hidden aria-hidden="true">
+    <div class="auth-gate-stage" aria-hidden="true">
+      <div class="auth-gate-stage-inner">
+        <span class="brand-mark auth-gate-hero-mark">K</span>
+        <p class="auth-gate-wordmark">Kive</p>
+        <p class="auth-gate-tagline">Database kits for your Linux fleet. No agent on the workers.</p>
+      </div>
+    </div>
+    <main class="auth-gate-page" aria-labelledby="auth-gate-title">
+      <h1 id="auth-gate-title">Sign in</h1>
+      <p class="lead" id="auth-gate-message">Enter the server API token to continue.</p>
+      <form id="auth-gate-form" class="auth-gate-form" autocomplete="off">
+        <label class="field" for="auth-gate-input">
+          <span id="auth-gate-label">API token</span>
+          <input id="auth-gate-input" name="secret" type="password" autocomplete="off" spellcheck="false" required />
+        </label>
+        <p class="auth-gate-error muted" id="auth-gate-error" role="alert" hidden></p>
+        <div class="row auth-gate-actions">
+          <button type="submit" class="btn btn-primary" id="auth-gate-submit">Continue</button>
+          <button type="button" class="btn btn-ghost" id="auth-gate-cancel">Cancel</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

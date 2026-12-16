@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# This is free and unencumbered software released into the public domain.
+# Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+# this software for any purpose. See the LICENSE file (The Unlicense).
+
+set -euo pipefail
+mkdir -p data
+echo running > data/status
+date >> data/start.log
+# Stay up so systemd Type=simple keeps the unit active.
+exec sleep infinity

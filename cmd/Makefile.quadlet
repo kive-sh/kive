@@ -1,0 +1,3 @@
+PREFIX := [[bucket_id]]
+JOB := [[job_name]]
+include quadlet.mk
