@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kive dashboard</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg, #0b0d10);
+        color: var(--fg, #e8eaed);
+        font-family: system-ui, sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="sandbox-root"></div>
+    <script>
+      window.parent.postMessage({ type: "kive-dashboard-sandbox-ready" }, "*");
+      window.addEventListener("message", async (ev) => {
+        if (ev.source !== window.parent) return;
+        const data = ev.data;
+        if (!data || data.type !== "kive-dashboard-init") return;
+        const mods = data.modules || {};
+        const urls = new Map();
+        for (const [k, src] of Object.entries(mods)) {
+          urls.set(k, URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+        }
+        const boot = data.boot || "./sandbox-boot.js";
+        const bootUrl = urls.get(boot);
+        if (!bootUrl) return;
+        const { runSandboxDashboard } = await import(bootUrl);
+        window.__kiveDashboardStop = await runSandboxDashboard({
+          ...data,
+          modules: Object.fromEntries(
+            [...urls.entries()].map(([k, u]) => [k, mods[k]]),
+          ),
+        });
+      });
+    </script>
+  </body>
+</html>
