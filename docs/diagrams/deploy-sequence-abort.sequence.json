@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Abort",
+    "output": "docs/diagrams/deploy-sequence-abort.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": { "mode": "auto", "entries": { "dashed": { "label": "alternate path" } } }
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 600, "label": "Abort" }
+  ],
+  "messages": [
+    { "id": "skip-post", "from": "deploy", "to": "hooks", "y": 200, "label": "skip post_deploy", "variant": "dashed" },
+    { "id": "revert", "from": "deploy", "to": "store", "y": 260, "label": "revertGenerationForDeploy", "variant": "dashed" },
+    { "id": "history", "from": "deploy", "to": "store", "y": 320, "label": "writeDeployHistory", "variant": "dashed" },
+    { "id": "commit-partial", "from": "deploy", "to": "store", "y": 380, "label": "tx.Commit keeps promotions", "variant": "dashed" },
+    { "id": "vacuum", "from": "deploy", "to": "store", "y": 440, "label": "vacuumAfterDeploy", "variant": "dashed" },
+    { "id": "skip-metrics", "from": "deploy", "to": "workers", "y": 520, "label": "skip PushMetrics, return errors", "variant": "dashed" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 544, "type": "backend" },
+    { "participant": "hooks", "from": 188, "to": 224, "type": "backend" },
+    { "participant": "store", "from": 248, "to": 464, "type": "database" },
+    { "participant": "workers", "from": 508, "to": 544, "type": "external" }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Instead of close",
+      "items": [
+        "This path replaces post_deploy and PushMetrics after a failed job loop",
+        "Metadata rsync still ran when the generation was bumped",
+        "The joined deploy errors are what the CLI returns"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Generation",
+      "items": [
+        "revertGenerationForDeploy runs when any job did not deploy or skip",
+        "The bump stays only when every job deployed or skipped",
+        "writeDeployHistory still records the bumped attempt"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Commit anyway",
+      "items": [
+        "tx.Commit keeps stops and promotions already applied",
+        "The next deploy resumes failed and never-started jobs",
+        "vacuum still runs after the partial commit"
+      ]
+    }
+  ]
+}

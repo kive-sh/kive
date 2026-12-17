@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Stage",
+    "output": "docs/diagrams/deploy-sequence-stage.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 428, "label": "Stage tree" },
+    { "from": 440, "to": 600, "label": "pre_deploy" }
+  ],
+  "messages": [
+    { "id": "worker-files", "from": "deploy", "to": "stage", "y": 196, "label": "worker.json, jobs.json, bin/", "variant": "emphasis" },
+    { "id": "copy-certs", "from": "deploy", "to": "stage", "y": 232, "label": "copy job files and certs", "variant": "default" },
+    { "id": "units", "from": "deploy", "to": "stage", "y": 268, "label": "backup, kube", "variant": "default" },
+    { "id": "constraints", "from": "deploy", "to": "stage", "y": 304, "label": "constraints, min roles, secrets", "variant": "default" },
+    { "id": "transpile", "from": "deploy", "to": "stage", "y": 340, "label": "transpile templates", "variant": "default" },
+    { "id": "acl-quadlet", "from": "deploy", "to": "stage", "y": 376, "label": "rules, ACL env, quadlet", "variant": "default" },
+    { "id": "pending-hash", "from": "deploy", "to": "store", "y": 408, "label": "write pending_hash", "variant": "emphasis" },
+    { "id": "pre-deploy", "from": "deploy", "to": "hooks", "y": 468, "label": "pre_deploy batches", "variant": "emphasis" },
+    { "id": "persist-hook-kv", "from": "deploy", "to": "store", "y": 504, "label": "persistHookKV", "variant": "default" },
+    { "id": "restage", "from": "deploy", "to": "stage", "y": 540, "label": "stage again after pre_deploy", "variant": "default" },
+    { "id": "pending-again", "from": "deploy", "to": "store", "y": 576, "label": "refresh pending_hash", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 584, "type": "backend" },
+    { "participant": "stage", "from": 188, "to": 392, "type": "backend" },
+    { "participant": "stage", "from": 532, "to": 556, "type": "backend" },
+    { "participant": "store", "from": 412, "to": 444, "type": "database" },
+    { "participant": "store", "from": 496, "to": 584, "type": "database" },
+    { "participant": "hooks", "from": 460, "to": 492, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Per job",
+      "items": [
+        "prepareWorkersFiles runs once",
+        "prepareJobOnWorker and pending_hash repeat for each deployable job",
+        "Reconcile continues in the next diagram"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "prepareFailed",
+      "items": [
+        "A template, cert, or constraint error marks that job prepareFailed",
+        "Other jobs still stage and run pre_deploy",
+        "A prepareFailed job is not rsynced later"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Second hash",
+      "items": [
+        "pre_deploy uses rollout order and max_concurrent_restarts",
+        "Hooks can stage secrets before the second hash refresh",
+        "A pre_deploy or second-hash failure aborts before reconcile"
+      ]
+    }
+  ]
+}

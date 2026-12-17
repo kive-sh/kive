@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kive dashboard</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="sandbox-root"></div>
+    <script>
+      // The frame has an opaque origin, so window.localStorage throws. UI modules
+      // read display preferences from it; serve a parent-seeded copy and forward
+      // writes so the parent can persist allowlisted keys.
+      function installStorage(seed) {
+        const mem = new Map(Object.entries(seed || {}));
+        const store = {
+          getItem: (k) => (mem.has(String(k)) ? mem.get(String(k)) : null),
+          setItem: (k, v) => {
+            const key = String(k);
+            const value = String(v);
+            mem.set(key, value);
+            window.parent.postMessage({ type: "kive-dashboard-storage", key, value }, "*");
+          },
+          removeItem: (k) => mem.delete(String(k)),
+          clear: () => mem.clear(),
+          key: (i) => [...mem.keys()][i] ?? null,
+          get length() {
+            return mem.size;
+          },
+        };
+        Object.defineProperty(window, "localStorage", { value: store, configurable: true });
+      }
+
+      let started = false;
+      window.addEventListener("message", async (ev) => {
+        if (ev.source !== window.parent) return;
+        const data = ev.data;
+        if (data?.type === "kive-dashboard-theme") {
+          if (data.theme) document.documentElement.setAttribute("data-theme", data.theme);
+          else document.documentElement.removeAttribute("data-theme");
+          return;
+        }
+        if (!data || data.type !== "kive-dashboard-init" || started) return;
+        started = true;
+        installStorage(data.storage);
+        if (data.theme) document.documentElement.setAttribute("data-theme", data.theme);
+        if (data.css) {
+          const style = document.createElement("style");
+          style.textContent = data.css;
+          document.head.appendChild(style);
+        }
+        // style.css pins html/body to the viewport for the app shell; the frame
+        // must grow with its content so the parent can size it.
+        const fit = document.createElement("style");
+        fit.textContent =
+          "html,body{height:auto;min-height:0;overflow:visible;padding:0;margin:0;background:transparent}";
+        document.head.appendChild(fit);
+        const imports = {};
+        for (const [path, src] of Object.entries(data.uiModules || {})) {
+          imports["kive-ui/" + path] = URL.createObjectURL(
+            new Blob([src], { type: "text/javascript" }),
+          );
+        }
+        const map = document.createElement("script");
+        map.type = "importmap";
+        map.textContent = JSON.stringify({ imports });
+        document.head.appendChild(map);
+        try {
+          const { runSandboxDashboard } = await import("kive-ui/observe-dashboard-sandbox-boot.js");
+          window.__kiveDashboardStop = await runSandboxDashboard(data);
+        } catch (e) {
+          window.parent.postMessage(
+            { type: "kive-dashboard-error", message: e?.message || String(e) },
+            "*",
+          );
+        }
+      });
+      window.parent.postMessage({ type: "kive-dashboard-sandbox-ready" }, "*");
+    </script>
+  </body>
+</html>

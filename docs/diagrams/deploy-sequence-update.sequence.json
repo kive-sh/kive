@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Update and job_control",
+    "output": "docs/diagrams/deploy-sequence-update.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": { "mode": "auto", "entries": { "dashed": { "label": "alternate path" } } }
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 476, "label": "Reload and restart" },
+    { "from": 492, "to": 600, "label": "job_control" }
+  ],
+  "messages": [
+    { "id": "classify", "from": "deploy", "to": "store", "y": 196, "label": "classify reload, restart, or sync", "variant": "default" },
+    { "id": "reload-batch", "from": "deploy", "to": "workers", "y": 232, "label": "rsync, then runner reload", "variant": "emphasis" },
+    { "id": "after-reload", "from": "deploy", "to": "hooks", "y": 268, "label": "after_allocation_restarted", "variant": "default" },
+    { "id": "promote-reload", "from": "deploy", "to": "store", "y": 304, "label": "promoteThenHealth", "variant": "emphasis" },
+    { "id": "restart-batch", "from": "deploy", "to": "workers", "y": 344, "label": "rsync, then runner restart", "variant": "emphasis" },
+    { "id": "after-restart", "from": "deploy", "to": "hooks", "y": 380, "label": "after_allocation_restarted", "variant": "default" },
+    { "id": "promote-restart", "from": "deploy", "to": "store", "y": 416, "label": "promoteThenHealth", "variant": "emphasis" },
+    { "id": "finalize", "from": "deploy", "to": "store", "y": 452, "label": "finalizeJobDeploy", "variant": "emphasis" },
+    { "id": "control-rsync", "from": "deploy", "to": "workers", "y": 496, "label": "health, rsync, membership ACLs", "variant": "dashed" },
+    { "id": "control-hooks", "from": "deploy", "to": "hooks", "y": 532, "label": "job_control hooks", "variant": "dashed" },
+    { "id": "control-promote", "from": "deploy", "to": "store", "y": 568, "label": "promoteThenHealth, finalize", "variant": "dashed" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 588, "type": "backend" },
+    { "participant": "store", "from": 188, "to": 472, "type": "database" },
+    { "participant": "store", "from": 572, "to": 596, "type": "database" },
+    { "participant": "workers", "from": 224, "to": 364, "type": "external" },
+    { "participant": "workers", "from": 500, "to": 524, "type": "external" },
+    { "participant": "hooks", "from": 260, "to": 400, "type": "backend" },
+    { "participant": "hooks", "from": 536, "to": 560, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Reload, then restart",
+      "items": [
+        "Sync-only file changes skip the lifecycle command",
+        "Reload batches run before restart batches",
+        "Both use max_concurrent_restarts and rollout_order"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "job_control",
+      "items": [
+        "The dashed segment replaces start, reload, and restart",
+        "Hooks receive NEW_ALLOCATIONS and UPDATED_ALLOCATIONS",
+        "It still ends in promoteThenHealth and finalizeJobDeploy"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Abort the loop",
+      "items": [
+        "A lifecycle, health, rsync, or cancel error stops later jobs",
+        "persistDeployKV still runs for the failed job",
+        "Close and abort continue in the next diagrams"
+      ]
+    }
+  ]
+}

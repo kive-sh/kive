@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Deploy Close",
+    "output": "docs/diagrams/deploy-sequence-close.html",
+    "viewBox": [1060, 660],
+    "column_fit": "spread",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "deploy", "type": "backend", "label": "kive deploy", "sublabel": "deploy.Execute" },
+    { "id": "store", "type": "database", "label": "Bucket store", "sublabel": "SQLite transaction" },
+    { "id": "stage", "type": "backend", "label": "Local stage", "sublabel": "tmp/workers" },
+    { "id": "hooks", "type": "backend", "label": "Hook runtime", "sublabel": "in-process API" },
+    { "id": "workers", "type": "external", "label": "Workers", "sublabel": "SSH and runner" }
+  ],
+  "segments": [
+    { "from": 168, "to": 404, "label": "Finish" },
+    { "from": 416, "to": 600, "label": "Commit" }
+  ],
+  "messages": [
+    { "id": "restage-meta", "from": "deploy", "to": "stage", "y": 196, "label": "prepareWorkersFiles", "variant": "default" },
+    { "id": "sync-meta", "from": "deploy", "to": "workers", "y": 232, "label": "rsync jobs.json and bin/", "variant": "emphasis" },
+    { "id": "worker-json", "from": "deploy", "to": "workers", "y": 268, "label": "worker.json when every job is clean", "variant": "default" },
+    { "id": "post-deploy", "from": "deploy", "to": "hooks", "y": 340, "label": "post_deploy batches", "variant": "emphasis" },
+    { "id": "secrets", "from": "deploy", "to": "store", "y": 376, "label": "finishJobSecretRotations", "variant": "default" },
+    { "id": "persist-kv", "from": "deploy", "to": "store", "y": 428, "label": "persistDeployKV", "variant": "default" },
+    { "id": "history", "from": "deploy", "to": "store", "y": 464, "label": "writeDeployHistory", "variant": "default" },
+    { "id": "commit", "from": "deploy", "to": "store", "y": 500, "label": "tx.Commit", "variant": "emphasis" },
+    { "id": "vacuum", "from": "deploy", "to": "store", "y": 536, "label": "vacuumAfterDeploy", "variant": "default" },
+    { "id": "metrics", "from": "deploy", "to": "workers", "y": 572, "label": "certs.PushMetrics", "variant": "default" }
+  ],
+  "activations": [
+    { "participant": "deploy", "from": 188, "to": 588, "type": "backend" },
+    { "participant": "stage", "from": 188, "to": 212, "type": "backend" },
+    { "participant": "workers", "from": 224, "to": 320, "type": "external" },
+    { "participant": "workers", "from": 564, "to": 588, "type": "external" },
+    { "participant": "hooks", "from": 340, "to": 364, "type": "backend" },
+    { "participant": "store", "from": 376, "to": 552, "type": "database" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Metadata rsync",
+      "items": [
+        "finalSyncWorkerMetadata runs when the generation was bumped",
+        "worker.json is included only when every job deployed or skipped"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "post_deploy",
+      "items": [
+        "post_deploy runs only when the job loop did not abort",
+        "Batches follow rollout order and max_concurrent_restarts",
+        "A post_deploy error aborts the remaining jobs"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Success",
+      "items": [
+        "writeDeployHistory runs when the generation was bumped",
+        "vacuum follows commit",
+        "PushMetrics runs only when the run has no deploy failures"
+      ]
+    }
+  ]
+}
